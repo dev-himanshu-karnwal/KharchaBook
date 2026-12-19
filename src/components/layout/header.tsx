@@ -47,7 +47,7 @@ export function Header({ userEmail }: { userEmail?: string | null }) {
   }, [canAdd, dialogOpen, setOpen]);
 
   return (
-    <header className="border-border/70 bg-background/70 sticky top-0 z-20 flex h-14 shrink-0 items-center gap-3 border-b px-4 backdrop-blur-xl lg:px-6">
+    <header className="border-border/70 bg-background sticky top-0 z-20 flex h-14 shrink-0 items-center gap-3 border-b px-4 lg:px-6">
       <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
         <SheetTrigger
           render={<Button variant="ghost" size="icon" className="lg:hidden" />}

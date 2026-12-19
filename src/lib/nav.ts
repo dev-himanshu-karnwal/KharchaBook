@@ -6,6 +6,7 @@ import {
   HandCoins,
   CreditCard,
   PiggyBank,
+  TrendingUp,
   type LucideIcon,
 } from "lucide-react";
 
@@ -38,6 +39,12 @@ export const NAV_GROUPS: NavGroup[] = [
         label: "Activity",
         icon: ArrowLeftRight,
         description: "Ledger & history",
+      },
+      {
+        href: "/trends",
+        label: "Trends",
+        icon: TrendingUp,
+        description: "Month over month",
       },
     ],
   },
@@ -118,6 +125,14 @@ export const PAGE_META: Record<
   "/categories": {
     title: "Categories",
     subtitle: "How income and expenses are classified",
+  },
+  "/trends": {
+    title: "Trends",
+    subtitle: "How your income and spending change over time",
+  },
+  "/settings": {
+    title: "Settings",
+    subtitle: "Your profile, security and appearance",
   },
 };
 

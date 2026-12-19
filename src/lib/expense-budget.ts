@@ -1,4 +1,4 @@
-import { formatDate, toISODate } from "./utils";
+import { formatCurrency, formatDate, toISODate } from "./utils";
 import type {
   BudgetLifecycle,
   BudgetPeriodType,
@@ -77,13 +77,16 @@ export function getBudgetWarnings(utilizationPercent: number): BudgetWarning[] {
 export function enrichBudgetWithStatus(
   budget: ExpenseBudget,
   spent: number,
-  today: string = toISODate()
+  today: string = toISODate(),
+  category: BudgetWithStatus["category"] = null
 ): BudgetWithStatus {
   const limit = Number(budget.amount);
   const { remaining, utilizationPercent } = computeBudgetMetrics(spent, limit);
 
   return {
     ...budget,
+    category_id: budget.category_id ?? null,
+    category,
     amount: limit,
     spent,
     remaining,
@@ -229,10 +232,21 @@ export function getProjectedBudgetWarnings(
 }
 
 function formatOverAmount(amount: number): string {
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(amount);
+  return formatCurrency(amount);
+}
+
+/**
+ * Budgets a new expense would count toward: its date is in range and the
+ * budget is either overall (no category) or for the expense's category.
+ */
+export function budgetsAffectedByExpense(
+  budgets: BudgetWithStatus[],
+  date: string,
+  categoryId: string | null
+): BudgetWithStatus[] {
+  return budgets.filter(
+    (budget) =>
+      isDateInBudgetRange(date, budget.start_date, budget.end_date) &&
+      (budget.category_id === null || budget.category_id === categoryId)
+  );
 }

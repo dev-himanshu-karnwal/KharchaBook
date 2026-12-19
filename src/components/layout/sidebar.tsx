@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { LogOut } from "lucide-react";
+import { LogOut, Settings } from "lucide-react";
+import { ThemeToggle } from "@/components/settings/theme-toggle";
 import { logout } from "@/actions/auth";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -88,7 +89,7 @@ export function Sidebar({
         ))}
       </nav>
 
-      <div className="border-sidebar-border border-t p-3">
+      <div className="border-sidebar-border space-y-1 border-t p-3">
         {userEmail && (
           <p
             className="text-muted-foreground mb-2 truncate px-3 text-xs"
@@ -97,6 +98,23 @@ export function Sidebar({
             {userEmail}
           </p>
         )}
+        <div className="px-1 pb-1">
+          <ThemeToggle compact />
+        </div>
+        <Link
+          href="/settings"
+          onClick={onNavigate}
+          aria-current={isNavActive(pathname, "/settings") ? "page" : undefined}
+          className={cn(
+            "flex h-8 items-center gap-3 rounded-lg px-2.5 text-sm transition-colors",
+            isNavActive(pathname, "/settings")
+              ? "bg-sidebar-accent text-sidebar-accent-foreground"
+              : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground"
+          )}
+        >
+          <Settings className="h-4 w-4" aria-hidden />
+          Settings
+        </Link>
         <Button
           variant="ghost"
           className="text-muted-foreground w-full justify-start gap-3"

@@ -18,6 +18,7 @@ import {
 } from "@/lib/expense-budget";
 import { cn, formatDate, toISODate } from "@/lib/utils";
 import type {
+  Category,
   BudgetPeriodType,
   BudgetWithStatus,
   CreateBudgetInput,
@@ -48,8 +49,12 @@ function getYearOptions() {
   return years;
 }
 
+const OVERALL = "__overall__";
+
 interface BudgetFormProps {
   budget?: BudgetWithStatus;
+  /** Expense categories a budget can be limited to. */
+  categories: Category[];
   onSubmit: (data: CreateBudgetInput | UpdateBudgetInput) => Promise<void>;
   onCancel: () => void;
   loading?: boolean;
@@ -57,6 +62,7 @@ interface BudgetFormProps {
 
 export function BudgetForm({
   budget,
+  categories,
   onSubmit,
   onCancel,
   loading,
@@ -79,6 +85,10 @@ export function BudgetForm({
       : Number(today.slice(0, 4))
   );
   const [name, setName] = useState(budget?.name ?? "");
+  const [categoryId, setCategoryId] = useState<string>(
+    budget?.category_id ?? OVERALL
+  );
+  const selectedCategory = categories.find((c) => c.id === categoryId);
   const [startDate, setStartDate] = useState(
     budget?.period_type === "custom" ? budget.start_date : today
   );
@@ -91,10 +101,13 @@ export function BudgetForm({
     [year, month]
   );
 
-  const autoMonthlyName = useMemo(
-    () => generateMonthlyBudgetName(year, month),
-    [year, month]
-  );
+  const autoMonthlyName = useMemo(() => {
+    const monthName = generateMonthlyBudgetName(year, month);
+    return selectedCategory
+      ? `${selectedCategory.name} · ${monthName}`
+      : monthName;
+  }, [year, month, selectedCategory]);
+  const category_id = categoryId === OVERALL ? null : categoryId;
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -102,7 +115,10 @@ export function BudgetForm({
     if (isNaN(parsedAmount) || parsedAmount <= 0) return;
 
     if (isEdit) {
-      const updateData: UpdateBudgetInput = { amount: parsedAmount };
+      const updateData: UpdateBudgetInput = {
+        amount: parsedAmount,
+        category_id,
+      };
 
       if (periodType === "monthly") {
         updateData.month = month;
@@ -121,6 +137,7 @@ export function BudgetForm({
     const createData: CreateBudgetInput = {
       period_type: periodType,
       amount: parsedAmount,
+      category_id,
     };
 
     if (periodType === "monthly") {
@@ -159,7 +176,37 @@ export function BudgetForm({
       )}
 
       <div className="space-y-2">
-        <Label htmlFor="budgetAmount">Budget Limit</Label>
+        <Label>Applies to</Label>
+        <Select value={categoryId} onValueChange={(v) => v && setCategoryId(v)}>
+          <SelectTrigger className="w-full">
+            <SelectValue>
+              {selectedCategory ? selectedCategory.name : "All expenses"}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={OVERALL}>All expenses</SelectItem>
+            {categories.map((c) => (
+              <SelectItem key={c.id} value={c.id}>
+                <span className="flex items-center gap-2">
+                  <span
+                    className="h-2 w-2 rounded-full"
+                    style={{ backgroundColor: c.color ?? "#888" }}
+                  />
+                  {c.name}
+                </span>
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <p className="text-muted-foreground text-xs">
+          {selectedCategory
+            ? `Only ${selectedCategory.name} expenses count toward this budget.`
+            : "Every expense counts toward this budget."}
+        </p>
+      </div>
+
+      <div className="space-y-2">
+        <Label htmlFor="budgetAmount">Budget limit</Label>
         <Input
           id="budgetAmount"
           type="number"
@@ -170,7 +217,6 @@ export function BudgetForm({
           value={amount}
           onChange={(e) => setAmount(e.target.value)}
           required
-          autoFocus
         />
       </div>
 

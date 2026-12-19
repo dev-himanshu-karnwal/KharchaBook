@@ -15,8 +15,8 @@ import {
 import { isCreditCard } from "@/lib/account-balance";
 import { computeCreditCardMetrics } from "@/lib/credit-card";
 import {
+  budgetsAffectedByExpense,
   getProjectedBudgetWarnings,
-  isDateInBudgetRange,
 } from "@/lib/expense-budget";
 import { cn, formatCurrency, toISODate } from "@/lib/utils";
 import type {
@@ -24,6 +24,7 @@ import type {
   BudgetWithStatus,
   Category,
   CreateTransactionInput,
+  Transaction,
   TransactionType,
 } from "@/lib/types";
 
@@ -31,6 +32,8 @@ interface TransactionFormProps {
   accounts: Account[];
   categories: Category[];
   budgets?: BudgetWithStatus[];
+  /** When set, the form edits this transaction instead of adding one. */
+  initial?: Transaction;
   onSubmit: (data: CreateTransactionInput) => Promise<void>;
   onCancel: () => void;
   loading?: boolean;
@@ -46,12 +49,18 @@ const ASSET_TYPE_LABELS: Record<string, string> = {
 };
 
 function AccountPicker({
-  accounts,
+  accounts: allAccounts,
   onSelect,
+  keepId,
 }: {
   accounts: Account[];
   onSelect: (accountId: string) => void;
+  /** Keep this account listed even if it's inactive (editing). */
+  keepId?: string;
 }) {
+  const accounts = allAccounts.filter(
+    (account) => account.is_active || account.id === keepId
+  );
   const assetAccounts = accounts.filter((account) => !isCreditCard(account));
   const creditCardAccounts = accounts.filter((account) =>
     isCreditCard(account)
@@ -123,18 +132,32 @@ export function TransactionForm({
   accounts,
   categories,
   budgets = [],
+  initial,
   onSubmit,
   onCancel,
   loading,
 }: TransactionFormProps) {
-  const [step, setStep] = useState<FormStep>("account");
-  const [type, setType] = useState<FormTransactionType>("expense");
-  const [amount, setAmount] = useState("");
-  const [accountId, setAccountId] = useState("");
-  const [categoryId, setCategoryId] = useState("");
-  const [transferToAccountId, setTransferToAccountId] = useState("");
-  const [date, setDate] = useState(toISODate());
-  const [description, setDescription] = useState("");
+  const isEdit = !!initial;
+  const [step, setStep] = useState<FormStep>(isEdit ? "details" : "account");
+  const [type, setType] = useState<FormTransactionType>(
+    initial?.type ?? "expense"
+  );
+  const [amount, setAmount] = useState(
+    initial ? String(Number(initial.amount)) : ""
+  );
+  const [accountId, setAccountId] = useState(initial?.account_id ?? "");
+  const [categoryId, setCategoryId] = useState(initial?.category_id ?? "");
+  const [transferToAccountId, setTransferToAccountId] = useState(
+    initial?.transfer_to_account_id ?? ""
+  );
+  const [date, setDate] = useState(initial?.date ?? toISODate());
+  const [description, setDescription] = useState(initial?.description ?? "");
+  const keptAccountIds = new Set(
+    [initial?.account_id, initial?.transfer_to_account_id].filter(Boolean)
+  );
+  const destinationAccounts = accounts.filter(
+    (a) => a.id !== accountId && (a.is_active || keptAccountIds.has(a.id))
+  );
 
   const selectedAccount = accounts.find((account) => account.id === accountId);
   const isSelectedCreditCard = selectedAccount
@@ -167,17 +190,40 @@ export function TransactionForm({
     const parsedAmount = parseFloat(amount);
     if (isNaN(parsedAmount) || parsedAmount <= 0) return [];
 
-    const affectedBudgets = budgets.filter((budget) =>
-      isDateInBudgetRange(date, budget.start_date, budget.end_date)
+    const affected = budgetsAffectedByExpense(
+      budgets,
+      date,
+      categoryId || null
+    );
+    // When editing, the old amount is already in each budget's "spent".
+    const previouslyCounted = new Set(
+      initial?.type === "expense"
+        ? budgetsAffectedByExpense(
+            budgets,
+            initial.date,
+            initial.category_id
+          ).map((b) => b.id)
+        : []
     );
 
-    return affectedBudgets.flatMap((budget) =>
-      getProjectedBudgetWarnings(budget, parsedAmount)
-    );
-  }, [type, amount, date, budgets]);
+    return affected.flatMap((budget) => {
+      const additional =
+        parsedAmount -
+        (previouslyCounted.has(budget.id) ? Number(initial!.amount) : 0);
+      return additional > 0
+        ? getProjectedBudgetWarnings(budget, additional)
+        : [];
+    });
+  }, [type, amount, date, categoryId, budgets, initial]);
 
   function handleSelectAccount(id: string) {
     setAccountId(id);
+    if (isEdit) {
+      // Keep what was typed; just drop a transfer target that now matches.
+      if (transferToAccountId === id) setTransferToAccountId("");
+      setStep("details");
+      return;
+    }
     setType("expense");
     setCategoryId("");
     setTransferToAccountId("");
@@ -223,15 +269,19 @@ export function TransactionForm({
         <p className="text-muted-foreground text-sm">
           Choose the account for this transaction.
         </p>
-        <AccountPicker accounts={accounts} onSelect={handleSelectAccount} />
+        <AccountPicker
+          accounts={accounts}
+          onSelect={handleSelectAccount}
+          keepId={initial?.account_id}
+        />
         <div className="flex gap-2 pt-2">
           <Button
             type="button"
             variant="outline"
             className="flex-1"
-            onClick={onCancel}
+            onClick={isEdit ? () => setStep("details") : onCancel}
           >
-            Cancel
+            {isEdit ? "Back" : "Cancel"}
           </Button>
         </div>
       </div>
@@ -312,7 +362,7 @@ export function TransactionForm({
           value={amount}
           onChange={(e) => setAmount(e.target.value)}
           required
-          autoFocus
+          autoFocus={!isEdit}
           className="h-10 text-lg tabular-nums"
         />
       </div>
@@ -347,13 +397,11 @@ export function TransactionForm({
               <SelectValue placeholder="Select destination" />
             </SelectTrigger>
             <SelectContent>
-              {accounts
-                .filter((a) => a.id !== accountId)
-                .map((a) => (
-                  <SelectItem key={a.id} value={a.id}>
-                    {a.name}
-                  </SelectItem>
-                ))}
+              {destinationAccounts.map((a) => (
+                <SelectItem key={a.id} value={a.id}>
+                  {a.name}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
           {isSelectedCreditCard && (
@@ -444,7 +492,7 @@ export function TransactionForm({
           }
         >
           {loading && <Loader2 className="animate-spin" aria-hidden />}
-          {loading ? "Saving…" : "Save"}
+          {loading ? "Saving…" : isEdit ? "Save changes" : "Save"}
         </Button>
       </div>
     </form>

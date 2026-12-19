@@ -14,19 +14,29 @@ import {
 } from "@/components/ui/select";
 import { ASSET_ACCOUNT_TYPES, ACCOUNT_COLORS } from "@/lib/constants";
 import { cn } from "@/lib/utils";
-import type { AccountType, CreateAccountInput } from "@/lib/types";
+import type { Account, AccountType, CreateAccountInput } from "@/lib/types";
 
 interface AccountFormProps {
+  /** Edit this account instead of creating one. */
+  account?: Account;
   onSubmit: (data: CreateAccountInput) => Promise<void>;
   onCancel: () => void;
   loading?: boolean;
 }
 
-export function AccountForm({ onSubmit, onCancel, loading }: AccountFormProps) {
-  const [name, setName] = useState("");
-  const [type, setType] = useState<AccountType>("bank");
-  const [balance, setBalance] = useState("");
-  const [color, setColor] = useState(ACCOUNT_COLORS[0]);
+export function AccountForm({
+  account,
+  onSubmit,
+  onCancel,
+  loading,
+}: AccountFormProps) {
+  const isEdit = !!account;
+  const [name, setName] = useState(account?.name ?? "");
+  const [type, setType] = useState<AccountType>(account?.type ?? "bank");
+  const [balance, setBalance] = useState(
+    account ? String(Number(account.balance)) : ""
+  );
+  const [color, setColor] = useState(account?.color ?? ACCOUNT_COLORS[0]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -74,7 +84,9 @@ export function AccountForm({ onSubmit, onCancel, loading }: AccountFormProps) {
       </div>
 
       <div className="space-y-2">
-        <Label htmlFor="balance">Opening Balance</Label>
+        <Label htmlFor="balance">
+          {isEdit ? "Current balance" : "Opening balance"}
+        </Label>
         <Input
           id="balance"
           type="number"
@@ -83,6 +95,12 @@ export function AccountForm({ onSubmit, onCancel, loading }: AccountFormProps) {
           value={balance}
           onChange={(e) => setBalance(e.target.value)}
         />
+        {isEdit && (
+          <p className="text-muted-foreground text-xs">
+            Only change this to fix a mismatch with your bank. It sets the
+            balance directly and isn’t recorded as a transaction.
+          </p>
+        )}
       </div>
 
       <div className="space-y-2">
@@ -93,6 +111,8 @@ export function AccountForm({ onSubmit, onCancel, loading }: AccountFormProps) {
               key={c}
               type="button"
               onClick={() => setColor(c)}
+              aria-label={`Color ${c}`}
+              aria-pressed={color === c}
               className={cn(
                 "h-6 w-6 rounded-full transition-all",
                 color === c ? "ring-offset-background ring-2 ring-offset-2" : ""
@@ -118,7 +138,7 @@ export function AccountForm({ onSubmit, onCancel, loading }: AccountFormProps) {
           disabled={loading || !name.trim()}
         >
           {loading && <Loader2 className="animate-spin" aria-hidden />}
-          {loading ? "Saving…" : "Add Account"}
+          {loading ? "Saving…" : isEdit ? "Save changes" : "Add account"}
         </Button>
       </div>
     </form>

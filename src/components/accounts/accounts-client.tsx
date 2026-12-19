@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Plus, Wallet } from "lucide-react";
+import { Pencil, Plus, Trash2, Wallet } from "lucide-react";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import {
@@ -13,7 +14,12 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { AccountForm } from "./account-form";
-import { createAccount, toggleAccountActive } from "@/actions/accounts";
+import {
+  createAccount,
+  deleteAccount,
+  toggleAccountActive,
+  updateAccount,
+} from "@/actions/accounts";
 import { cn } from "@/lib/utils";
 import type { Account, CreateAccountInput } from "@/lib/types";
 import { toast } from "sonner";
@@ -33,7 +39,47 @@ export function AccountsClient({ accounts }: { accounts: Account[] }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [editing, setEditing] = useState<Account | null>(null);
+  const [deleting, setDeleting] = useState<Account | null>(null);
   const meta = PAGE_META["/accounts"];
+
+  async function handleUpdate(data: CreateAccountInput) {
+    if (!editing) return;
+    setLoading(true);
+    const balanceChanged = data.balance !== Number(editing.balance);
+    const result = await runAction(() =>
+      updateAccount(editing.id, {
+        name: data.name,
+        type: data.type as "bank" | "cash" | "wallet",
+        color: data.color,
+        balance: balanceChanged ? data.balance : undefined,
+      })
+    );
+    setLoading(false);
+
+    if (result.success) {
+      toast.success("Account updated");
+      setEditing(null);
+      router.refresh();
+    } else {
+      toast.error(result.error);
+    }
+  }
+
+  async function handleDelete() {
+    if (!deleting) return;
+    setLoading(true);
+    const result = await runAction(() => deleteAccount(deleting.id));
+    setLoading(false);
+
+    if (result.success) {
+      toast.success("Account deleted");
+      setDeleting(null);
+      router.refresh();
+    } else {
+      toast.error(result.error);
+    }
+  }
 
   async function handleCreate(data: CreateAccountInput) {
     setLoading(true);
@@ -132,19 +178,67 @@ export function AccountsClient({ accounts }: { accounts: Account[] }) {
               </div>
               <div className="mt-4 flex items-end justify-between gap-2">
                 <MoneyAmount amount={Number(account.balance)} size="lg" />
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="text-muted-foreground text-xs"
-                  onClick={() => handleToggle(account.id, account.is_active)}
-                >
-                  {account.is_active ? "Deactivate" : "Activate"}
-                </Button>
+                <div className="flex items-center gap-0.5">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="text-muted-foreground text-xs"
+                    onClick={() => handleToggle(account.id, account.is_active)}
+                  >
+                    {account.is_active ? "Deactivate" : "Activate"}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={() => setEditing(account)}
+                    aria-label={`Edit ${account.name}`}
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={() => setDeleting(account)}
+                    aria-label={`Delete ${account.name}`}
+                  >
+                    <Trash2 className="text-destructive h-3.5 w-3.5" />
+                  </Button>
+                </div>
               </div>
             </div>
           ))}
         </div>
       )}
+
+      <Dialog
+        open={!!editing}
+        onOpenChange={(next) => !next && setEditing(null)}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Edit account</DialogTitle>
+          </DialogHeader>
+          {editing && (
+            <AccountForm
+              key={editing.id}
+              account={editing}
+              onSubmit={handleUpdate}
+              onCancel={() => setEditing(null)}
+              loading={loading}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <ConfirmDialog
+        open={!!deleting}
+        onOpenChange={(next) => !next && setDeleting(null)}
+        title={`Delete ${deleting?.name ?? "account"}?`}
+        description="Only accounts with no transactions or loans can be deleted. Otherwise, deactivate it to hide it."
+        confirmLabel="Delete"
+        onConfirm={handleDelete}
+        loading={loading}
+      />
     </div>
   );
 }

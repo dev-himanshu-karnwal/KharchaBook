@@ -1,6 +1,6 @@
 "use server";
 
-import { createClient, getAuthClaims } from "@/utils/supabase/server";
+import { getActionContext, type ServerSupabase } from "@/utils/supabase/server";
 import {
   enrichBudgetWithStatus,
   getMonthDateRange,
@@ -10,91 +10,75 @@ import {
   validateUpdateBudgetInput,
 } from "@/lib/expense-budget";
 import { toISODate } from "@/lib/utils";
+import { dbErrorMessage, isUuid, isIsoDate } from "@/lib/validation";
 import type {
   ActionResult,
   BudgetWithStatus,
+  Category,
   CreateBudgetInput,
   ExpenseBudget,
   UpdateBudgetInput,
 } from "@/lib/types";
 
-async function getAuthenticatedUser() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  return { supabase, user };
-}
+type BudgetRow = ExpenseBudget & { spent: number | string };
 
-function computeSpentByBudget(
-  budgets: ExpenseBudget[],
-  transactions: { amount: number; date: string }[]
-): Map<string, number> {
-  const spentMap = new Map<string, number>();
+/** A budget's category must be one of the user's (or system) expense categories. */
+async function validateBudgetCategory(
+  supabase: ServerSupabase,
+  categoryId: string | null | undefined
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (categoryId === null || categoryId === undefined) return { ok: true };
+  if (!isUuid(categoryId)) return { ok: false, error: "Invalid category" };
 
-  for (const budget of budgets) {
-    let spent = 0;
-    for (const txn of transactions) {
-      if (txn.date >= budget.start_date && txn.date <= budget.end_date) {
-        spent += Number(txn.amount);
-      }
-    }
-    spentMap.set(budget.id, spent);
+  const { data, error } = await supabase
+    .from("categories")
+    .select("type")
+    .eq("id", categoryId)
+    .maybeSingle();
+
+  if (error) return { ok: false, error: dbErrorMessage(error) };
+  if (!data) return { ok: false, error: "Category not found" };
+  if (data.type !== "expense") {
+    return { ok: false, error: "Budgets can only track expense categories" };
   }
-
-  return spentMap;
-}
-
-async function enrichBudgetsWithSpent(
-  supabase: Awaited<ReturnType<typeof createClient>>,
-  budgets: ExpenseBudget[]
-): Promise<BudgetWithStatus[]> {
-  if (budgets.length === 0) return [];
-
-  const minDate = budgets.reduce(
-    (min, b) => (b.start_date < min ? b.start_date : min),
-    budgets[0].start_date
-  );
-  const maxDate = budgets.reduce(
-    (max, b) => (b.end_date > max ? b.end_date : max),
-    budgets[0].end_date
-  );
-
-  const { data: transactions, error } = await supabase
-    .from("transactions")
-    .select("amount, date")
-    .eq("type", "expense")
-    .gte("date", minDate)
-    .lte("date", maxDate);
-
-  if (error) {
-    return budgets.map((budget) => enrichBudgetWithStatus(budget, 0));
-  }
-
-  const spentMap = computeSpentByBudget(budgets, transactions ?? []);
-
-  return budgets
-    .map((budget) =>
-      enrichBudgetWithStatus(budget, spentMap.get(budget.id) ?? 0)
-    )
-    .sort((a, b) => b.start_date.localeCompare(a.start_date));
+  return { ok: true };
 }
 
 export async function getBudgets(): Promise<ActionResult<BudgetWithStatus[]>> {
-  const supabase = await createClient();
-  const user = await getAuthClaims(supabase);
-  if (!user) return { success: false, error: "Not authenticated" };
+  const ctx = await getActionContext();
+  if ("error" in ctx) return { success: false, error: ctx.error };
 
-  const { data, error } = await supabase
-    .from("expense_budgets")
-    .select("*")
-    .order("start_date", { ascending: false });
+  // Spent is summed in the database, so it's right however many
+  // transactions the period holds.
+  const [budgetsRes, categoriesRes] = await Promise.all([
+    ctx.supabase.rpc("get_budgets_with_spent"),
+    ctx.supabase
+      .from("categories")
+      .select("id, name, color")
+      .eq("type", "expense"),
+  ]);
 
-  if (error) return { success: false, error: error.message };
+  if (budgetsRes.error) {
+    return { success: false, error: dbErrorMessage(budgetsRes.error) };
+  }
 
-  const budgets = (data ?? []) as ExpenseBudget[];
-  const enriched = await enrichBudgetsWithSpent(supabase, budgets);
-  return { success: true, data: enriched };
+  const categories = new Map(
+    (
+      (categoriesRes.data ?? []) as Pick<Category, "id" | "name" | "color">[]
+    ).map((c) => [c.id, c])
+  );
+
+  const budgets = ((budgetsRes.data ?? []) as BudgetRow[]).map((row) => {
+    const { spent, ...budget } = row;
+    return enrichBudgetWithStatus(
+      { ...budget, category_id: budget.category_id ?? null },
+      Number(spent),
+      undefined,
+      budget.category_id ? (categories.get(budget.category_id) ?? null) : null
+    );
+  });
+
+  return { success: true, data: budgets };
 }
 
 export async function getActiveBudgets(): Promise<
@@ -110,6 +94,7 @@ export async function getActiveBudgets(): Promise<
 export async function getBudgetsForDate(
   date: string
 ): Promise<ActionResult<BudgetWithStatus[]>> {
+  if (!isIsoDate(date)) return { success: false, error: "Invalid date" };
   const result = await getBudgets();
   if (!result.success) return result;
 
@@ -122,22 +107,27 @@ export async function getBudgetsForDate(
 export async function createBudget(
   input: CreateBudgetInput
 ): Promise<ActionResult<ExpenseBudget>> {
-  const { supabase, user } = await getAuthenticatedUser();
-  if (!user) return { success: false, error: "Not authenticated" };
+  const ctx = await getActionContext();
+  if ("error" in ctx) return { success: false, error: ctx.error };
+  const { supabase } = ctx;
 
   const resolved = resolveCreateBudgetInput(input);
   if (!resolved.ok) return { success: false, error: resolved.error };
 
+  const category = await validateBudgetCategory(supabase, input.category_id);
+  if (!category.ok) return { success: false, error: category.error };
+
   const { data, error } = await supabase
     .from("expense_budgets")
     .insert({
-      user_id: user.id,
+      user_id: ctx.userId,
       ...resolved.data,
+      category_id: input.category_id ?? null,
     })
     .select()
     .single();
 
-  if (error) return { success: false, error: error.message };
+  if (error) return { success: false, error: dbErrorMessage(error) };
 
   return { success: true, data: data as ExpenseBudget };
 }
@@ -146,8 +136,10 @@ export async function updateBudget(
   id: string,
   input: UpdateBudgetInput
 ): Promise<ActionResult<ExpenseBudget>> {
-  const { supabase, user } = await getAuthenticatedUser();
-  if (!user) return { success: false, error: "Not authenticated" };
+  if (!isUuid(id)) return { success: false, error: "Budget not found" };
+  const ctx = await getActionContext();
+  if ("error" in ctx) return { success: false, error: ctx.error };
+  const { supabase } = ctx;
 
   const { data: existing, error: fetchError } = await supabase
     .from("expense_budgets")
@@ -166,6 +158,11 @@ export async function updateBudget(
   const updates: Record<string, unknown> = {};
 
   if (input.amount !== undefined) updates.amount = input.amount;
+  if (input.category_id !== undefined) {
+    const category = await validateBudgetCategory(supabase, input.category_id);
+    if (!category.ok) return { success: false, error: category.error };
+    updates.category_id = input.category_id;
+  }
   if (input.name !== undefined) updates.name = input.name.trim();
 
   if (budget.period_type === "monthly" && input.month && input.year) {
@@ -195,21 +192,22 @@ export async function updateBudget(
     .select()
     .single();
 
-  if (error) return { success: false, error: error.message };
+  if (error) return { success: false, error: dbErrorMessage(error) };
 
   return { success: true, data: data as ExpenseBudget };
 }
 
 export async function deleteBudget(id: string): Promise<ActionResult> {
-  const { supabase, user } = await getAuthenticatedUser();
-  if (!user) return { success: false, error: "Not authenticated" };
+  if (!isUuid(id)) return { success: false, error: "Budget not found" };
+  const ctx = await getActionContext();
+  if ("error" in ctx) return { success: false, error: ctx.error };
 
-  const { error } = await supabase
+  const { error } = await ctx.supabase
     .from("expense_budgets")
     .delete()
     .eq("id", id);
 
-  if (error) return { success: false, error: error.message };
+  if (error) return { success: false, error: dbErrorMessage(error) };
 
   return { success: true, data: undefined };
 }

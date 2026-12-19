@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { login, signup } from "@/actions/auth";
+import { PASSWORD_MIN_LENGTH } from "@/lib/validation";
 
 export function AuthForm({
   mode,
@@ -74,16 +75,31 @@ export function AuthForm({
         />
       </div>
       <div className="space-y-2">
-        <Label htmlFor="password">Password</Label>
+        <div className="flex items-center justify-between">
+          <Label htmlFor="password">Password</Label>
+          {!isSignup && (
+            <Link
+              href="/forgot-password"
+              className="text-muted-foreground hover:text-foreground text-xs underline-offset-4 hover:underline"
+            >
+              Forgot password?
+            </Link>
+          )}
+        </div>
         <Input
           id="password"
           name="password"
           type="password"
           required
-          minLength={isSignup ? 6 : undefined}
+          minLength={isSignup ? PASSWORD_MIN_LENGTH : undefined}
           autoComplete={isSignup ? "new-password" : "current-password"}
           aria-invalid={!!error}
         />
+        {isSignup && (
+          <p className="text-muted-foreground text-xs">
+            At least {PASSWORD_MIN_LENGTH} characters.
+          </p>
+        )}
       </div>
       {isSignup && (
         <div className="space-y-2">
@@ -93,7 +109,7 @@ export function AuthForm({
             name="confirmPassword"
             type="password"
             required
-            minLength={6}
+            minLength={PASSWORD_MIN_LENGTH}
             autoComplete="new-password"
             aria-invalid={!!error}
           />

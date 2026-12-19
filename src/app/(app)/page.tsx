@@ -1,9 +1,13 @@
+import type { Metadata } from "next";
 import { createClient } from "@/utils/supabase/server";
 import { getActiveBudgets } from "@/actions/budgets";
-import { getExpensesByCategory } from "@/actions/dashboard";
+import { getCardBills } from "@/actions/cards";
+import { getCashFlowByMonth, getExpensesByCategory } from "@/actions/dashboard";
+import { describeBillStatus } from "@/lib/credit-card-cycle";
+import { TRANSACTION_SELECT } from "@/lib/queries";
 import { getLoans } from "@/actions/loans";
 import { summarizeLoans } from "@/lib/loan-summary";
-import { getMonthRange } from "@/lib/utils";
+import { formatCurrency, getMonthRange } from "@/lib/utils";
 import { PAGE_META } from "@/lib/nav";
 import { PageHeader } from "@/components/v2/page-header";
 import { Section } from "@/components/v2/section";
@@ -27,40 +31,37 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { ArrowLeftRight } from "lucide-react";
 
+export const metadata: Metadata = { title: "Home" };
+
+/** Enough rows to fill the recent-activity card after merging in loans. */
+const RECENT_LIMIT = 20;
+
 export default async function DashboardPage() {
   const supabase = await createClient();
   const { start, end } = getMonthRange();
   const meta = PAGE_META["/"];
 
+  // Totals come from database aggregates (no row cap, tiny payloads); only
+  // the handful of rows the recent-activity card shows are fetched.
   const [
     accountsRes,
-    incomeRes,
-    expenseRes,
-    transactionsRes,
+    cashFlowRes,
+    recentRes,
     categoryExpensesRes,
     loansRes,
     activeBudgetsRes,
   ] = await Promise.all([
     supabase.from("accounts").select("*").eq("is_active", true).order("name"),
+    getCashFlowByMonth(start, end),
     supabase
       .from("transactions")
-      .select("amount")
-      .eq("type", "income")
+      .select(TRANSACTION_SELECT)
       .gte("date", start)
-      .lte("date", end),
-    supabase
-      .from("transactions")
-      .select("amount")
-      .eq("type", "expense")
-      .gte("date", start)
-      .lte("date", end),
-    supabase
-      .from("transactions")
-      .select(
-        "*, account:accounts!transactions_account_id_fkey(*), category:categories(*), transfer_to_account:accounts!transactions_transfer_to_account_id_fkey(*)"
-      )
-      .gte("date", start)
-      .lte("date", end),
+      .lte("date", end)
+      .order("date", { ascending: false })
+      .order("created_at", { ascending: false })
+      .limit(RECENT_LIMIT)
+      .returns<Transaction[]>(),
     getExpensesByCategory(start, end),
     getLoans(),
     getActiveBudgets(),
@@ -68,9 +69,8 @@ export default async function DashboardPage() {
 
   const fetchError =
     accountsRes.error?.message ||
-    incomeRes.error?.message ||
-    expenseRes.error?.message ||
-    transactionsRes.error?.message;
+    (!cashFlowRes.success ? cashFlowRes.error : null) ||
+    recentRes.error?.message;
 
   if (fetchError) {
     return (
@@ -89,7 +89,9 @@ export default async function DashboardPage() {
 
   const accounts = (accountsRes.data ?? []) as Account[];
   const loans = loansRes.success ? loansRes.data : [];
-  const transactions = (transactionsRes.data ?? []) as Transaction[];
+  const transactions = recentRes.data ?? [];
+  const billsRes = await getCardBills(accounts);
+  const bills = billsRes.success ? billsRes.data : {};
 
   const monthlyActivity = sortActivity(
     buildActivityFeed(transactions, loans).filter(
@@ -98,16 +100,11 @@ export default async function DashboardPage() {
     "date",
     "desc",
     loans
-  );
+  ).slice(0, RECENT_LIMIT);
   const totalBalance = computeNetWorth(accounts);
-  const monthlyIncome = (incomeRes.data ?? []).reduce(
-    (sum, t) => sum + Number(t.amount),
-    0
-  );
-  const monthlyExpenses = (expenseRes.data ?? []).reduce(
-    (sum, t) => sum + Number(t.amount),
-    0
-  );
+  const monthFlow = cashFlowRes.success ? cashFlowRes.data : [];
+  const monthlyIncome = monthFlow.reduce((sum, m) => sum + m.income, 0);
+  const monthlyExpenses = monthFlow.reduce((sum, m) => sum + m.expense, 0);
 
   const summary: MonthlySummary = {
     assets: totalBalance.assets,
@@ -134,6 +131,20 @@ export default async function DashboardPage() {
   }
   for (const account of accounts) {
     if (!isCreditCard(account)) continue;
+    const bill = bills[account.id];
+    if (
+      bill &&
+      bill.remainingDue > 0 &&
+      (bill.status === "overdue" || bill.status === "due_soon")
+    ) {
+      attention.push({
+        id: `card-${account.id}-bill`,
+        title: account.name,
+        detail: `${describeBillStatus(bill)} · ${formatCurrency(bill.remainingDue)}`,
+        href: "/credit-cards",
+        severity: bill.status === "overdue" ? "danger" : "warning",
+      });
+    }
     for (const warning of getCreditCardWarnings(account)) {
       attention.push({
         id: `card-${account.id}-${warning.level}`,
