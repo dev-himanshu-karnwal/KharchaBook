@@ -18,7 +18,7 @@ export default async function AppLayout({
       <div className="app-atmosphere flex h-screen overflow-hidden">
         <Sidebar
           userEmail={userEmail}
-          className="border-sidebar-border bg-sidebar/80 hidden w-[17.5rem] border-r backdrop-blur-xl lg:flex"
+          className="border-sidebar-border bg-sidebar hidden w-[17.5rem] border-r lg:flex"
         />
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <Header userEmail={userEmail} />

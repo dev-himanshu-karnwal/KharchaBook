@@ -99,12 +99,17 @@
   --sidebar-accent-foreground: oklch(0.28 0.05 210);
   --sidebar-border: oklch(0.88 0.02 210);
   --sidebar-ring: oklch(0.55 0.08 210);
+  /* Chart series (validated for colour-blind separation on both surfaces) */
+  --series-income: #257de0;
+  --series-expense: #f47230;
   --app-glow: oklch(0.82 0.05 195 / 0.45);
   --app-glow-2: oklch(0.88 0.04 155 / 0.35);
 }
 
 .dark {
   color-scheme: dark;
+  --series-income: #338ced;
+  --series-expense: #e76624;
   --background: oklch(0.17 0.02 230);
   --foreground: oklch(0.95 0.01 210);
   --surface: oklch(0.2 0.022 230);

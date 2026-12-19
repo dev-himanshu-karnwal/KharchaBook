@@ -1,6 +1,16 @@
 "use server";
 
-import { createClient } from "@/utils/supabase/server";
+import { createClient, getActionContext } from "@/utils/supabase/server";
+import { fetchAllRows } from "@/lib/fetch-all";
+import { TRANSACTION_SELECT } from "@/lib/queries";
+import {
+  dbErrorMessage,
+  isIsoDate,
+  isUuid,
+  oneOf,
+  validateColor,
+  validateRequiredText,
+} from "@/lib/validation";
 import type {
   ActionResult,
   Category,
@@ -34,7 +44,7 @@ export async function getCategories(): Promise<ActionResult<Category[]>> {
     .select("*")
     .order("sort_order");
 
-  if (error) return { success: false, error: error.message };
+  if (error) return { success: false, error: dbErrorMessage(error) };
   return { success: true, data: (data ?? []) as Category[] };
 }
 
@@ -53,31 +63,30 @@ export async function getCategoryStats(
     categoriesQuery = categoriesQuery.eq("type", type);
   }
 
-  let txnQuery = supabase
-    .from("transactions")
-    .select("amount, type, category_id")
-    .in("type", ["income", "expense"])
-    .gte("date", start)
-    .lte("date", end);
-
-  if (type !== "all") {
-    txnQuery = txnQuery.eq("type", type);
+  if (!isIsoDate(start) || !isIsoDate(end)) {
+    return { success: false, error: "Invalid date range" };
   }
 
-  const [categoriesRes, txnRes] = await Promise.all([
+  // Totals are grouped in the database: no 1,000-row cap, tiny payload.
+  const [categoriesRes, totalsRes] = await Promise.all([
     categoriesQuery,
-    txnQuery,
+    supabase.rpc("get_category_totals", { p_start: start, p_end: end }),
   ]);
 
   if (categoriesRes.error) {
-    return { success: false, error: categoriesRes.error.message };
+    return { success: false, error: dbErrorMessage(categoriesRes.error) };
   }
-  if (txnRes.error) {
-    return { success: false, error: txnRes.error.message };
+  if (totalsRes.error) {
+    return { success: false, error: dbErrorMessage(totalsRes.error) };
   }
 
   const categories = (categoriesRes.data ?? []) as Category[];
-  const txns = txnRes.data ?? [];
+  const totals = (totalsRes.data ?? []) as {
+    category_id: string | null;
+    type: CategoryType;
+    amount: number | string;
+    transaction_count: number | string;
+  }[];
 
   const aggregates = new Map<
     string,
@@ -85,24 +94,23 @@ export async function getCategoryStats(
   >();
   let expenseTotal = 0;
   let incomeTotal = 0;
+  let transactionCount = 0;
 
-  for (const txn of txns) {
-    const txnType = txn.type as CategoryType;
-    const amount = Number(txn.amount);
-    if (txnType === "expense") expenseTotal += amount;
+  for (const row of totals) {
+    if (type !== "all" && row.type !== type) continue;
+    const amount = Number(row.amount);
+    const count = Number(row.transaction_count);
+    if (row.type === "expense") expenseTotal += amount;
     else incomeTotal += amount;
+    transactionCount += count;
 
-    const categoryId = txn.category_id ?? `uncategorized-${txnType}`;
-    const existing = aggregates.get(categoryId);
+    const key = row.category_id ?? `uncategorized-${row.type}`;
+    const existing = aggregates.get(key);
     if (existing) {
       existing.amount += amount;
-      existing.transactionCount += 1;
+      existing.transactionCount += count;
     } else {
-      aggregates.set(categoryId, {
-        amount,
-        transactionCount: 1,
-        type: txnType,
-      });
+      aggregates.set(key, { amount, transactionCount: count, type: row.type });
     }
   }
 
@@ -150,13 +158,10 @@ export async function getCategoryStats(
       categories: categoryStats,
       expenseTotal,
       incomeTotal,
-      transactionCount: txns.length,
+      transactionCount,
     },
   };
 }
-
-const TXN_SELECT =
-  "*, account:accounts!transactions_account_id_fkey(*), category:categories(*), transfer_to_account:accounts!transactions_transfer_to_account_id_fkey(*)";
 
 export async function getCategoryTransactions(
   categoryId: string,
@@ -164,32 +169,44 @@ export async function getCategoryTransactions(
   end: string,
   type: CategoryType | "all" = "all"
 ): Promise<ActionResult<Transaction[]>> {
+  if (!isIsoDate(start) || !isIsoDate(end)) {
+    return { success: false, error: "Invalid date range" };
+  }
+  const uncategorized = /^uncategorized-(income|expense)$/.exec(categoryId);
+  if (!uncategorized && !isUuid(categoryId)) {
+    return { success: false, error: "Category not found" };
+  }
+  if (type !== "all" && !oneOf(type, ["income", "expense"] as const)) {
+    return { success: false, error: "Invalid type" };
+  }
+
   const supabase = await createClient();
 
-  let query = supabase
-    .from("transactions")
-    .select(TXN_SELECT)
-    .gte("date", start)
-    .lte("date", end)
-    .in("type", ["income", "expense"])
-    .order("date", { ascending: false })
-    .order("created_at", { ascending: false });
+  const { data, error } = await fetchAllRows<Transaction>((from, to) => {
+    let query = supabase
+      .from("transactions")
+      .select(TRANSACTION_SELECT)
+      .gte("date", start)
+      .lte("date", end)
+      .in("type", ["income", "expense"]);
 
-  if (categoryId.startsWith("uncategorized-")) {
-    const txnType = categoryId.replace("uncategorized-", "") as CategoryType;
-    query = query.is("category_id", null).eq("type", txnType);
-  } else {
-    query = query.eq("category_id", categoryId);
-  }
+    if (uncategorized) {
+      query = query.is("category_id", null).eq("type", uncategorized[1]);
+    } else {
+      query = query.eq("category_id", categoryId);
+    }
+    if (type !== "all") query = query.eq("type", type);
 
-  if (type !== "all") {
-    query = query.eq("type", type);
-  }
+    return query
+      .order("date", { ascending: false })
+      .order("created_at", { ascending: false })
+      .order("id")
+      .range(from, to)
+      .returns<Transaction[]>();
+  });
 
-  const { data, error } = await query;
-  if (error) return { success: false, error: error.message };
-
-  return { success: true, data: (data ?? []) as Transaction[] };
+  if (error) return { success: false, error: dbErrorMessage(error) };
+  return { success: true, data };
 }
 
 export async function createCategory(
@@ -197,94 +214,85 @@ export async function createCategory(
   type: CategoryType,
   color: string | null
 ): Promise<ActionResult<Category>> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return { success: false, error: "Not authenticated" };
+  const ctx = await getActionContext();
+  if ("error" in ctx) return { success: false, error: ctx.error };
 
-  const { data: category, error } = await supabase
+  const validName = validateRequiredText(name, "Category name", 60);
+  if (!validName.ok) return { success: false, error: validName.error };
+  if (!oneOf(type, ["income", "expense"] as const)) {
+    return { success: false, error: "Invalid category type" };
+  }
+  const validColor = validateColor(color);
+  if (!validColor.ok) return { success: false, error: validColor.error };
+
+  const { data: category, error } = await ctx.supabase
     .from("categories")
     .insert({
-      user_id: user.id,
-      name,
+      user_id: ctx.userId,
+      name: validName.value,
       type,
-      color,
+      color: validColor.value,
       is_system: false,
     })
     .select()
     .single();
 
-  if (error) return { success: false, error: error.message };
+  if (error) return { success: false, error: dbErrorMessage(error) };
 
   return { success: true, data: category as Category };
 }
 
-async function isCategoryInUse(
-  supabase: Awaited<ReturnType<typeof createClient>>,
-  categoryId: string
-): Promise<{ inUse: boolean } | { error: string }> {
-  const { data, error } = await supabase
-    .from("transactions")
-    .select("id")
-    .eq("category_id", categoryId)
-    .limit(1);
-
-  if (error) return { error: error.message };
-  return { inUse: (data ?? []).length > 0 };
-}
-
 /**
- * IDs of the user's custom (non-system) categories that are referenced by at
- * least one transaction, across all time — not just the selected period.
+ * IDs of categories referenced by at least one transaction or budget, across
+ * all time — these can't be deleted. One grouped query instead of one per
+ * category.
  */
 export async function getUsedCustomCategoryIds(): Promise<
   ActionResult<string[]>
 > {
   const supabase = await createClient();
-
-  const { data: custom, error } = await supabase
-    .from("categories")
-    .select("id")
-    .eq("is_system", false);
-
-  if (error) return { success: false, error: error.message };
-
-  const checks = await Promise.all(
-    (custom ?? []).map(async ({ id }) => ({
-      id: id as string,
-      result: await isCategoryInUse(supabase, id as string),
-    }))
-  );
-
-  const failed = checks.find(({ result }) => "error" in result);
-  if (failed && "error" in failed.result) {
-    return { success: false, error: failed.result.error };
-  }
+  const { data, error } = await supabase.rpc("get_used_category_ids");
+  if (error) return { success: false, error: dbErrorMessage(error) };
 
   return {
     success: true,
-    data: checks
-      .filter(({ result }) => "inUse" in result && result.inUse)
-      .map(({ id }) => id),
+    data: ((data ?? []) as { category_id: string }[]).map((r) => r.category_id),
   };
 }
 
 export async function deleteCategory(id: string): Promise<ActionResult> {
-  const supabase = await createClient();
+  if (!isUuid(id)) return { success: false, error: "Category not found" };
+  const ctx = await getActionContext();
+  if ("error" in ctx) return { success: false, error: ctx.error };
+  const { supabase } = ctx;
 
-  const usage = await isCategoryInUse(supabase, id);
-  if ("error" in usage) return { success: false, error: usage.error };
-  if (usage.inUse) {
+  const [txnRes, budgetRes] = await Promise.all([
+    supabase.from("transactions").select("id").eq("category_id", id).limit(1),
+    supabase
+      .from("expense_budgets")
+      .select("id")
+      .eq("category_id", id)
+      .limit(1),
+  ]);
+  const firstError = txnRes.error ?? budgetRes.error;
+  if (firstError) return { success: false, error: dbErrorMessage(firstError) };
+
+  if ((txnRes.data ?? []).length > 0) {
     return {
       success: false,
       error:
         "This category is used by existing transactions and can’t be deleted.",
     };
   }
+  if ((budgetRes.data ?? []).length > 0) {
+    return {
+      success: false,
+      error: "This category has a budget. Delete that budget first.",
+    };
+  }
 
   const { error } = await supabase.from("categories").delete().eq("id", id);
-  if (error) return { success: false, error: error.message };
+  if (error) return { success: false, error: dbErrorMessage(error) };
 
   return { success: true, data: undefined };
 }

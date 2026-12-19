@@ -1,14 +1,19 @@
 "use server";
 
-import { createClient, getAuthClaims } from "@/utils/supabase/server";
-import {
-  loanBalanceDelta,
-  repaymentBalanceDelta,
-  validateBalanceDelta,
-} from "@/lib/account-balance";
+import { getActionContext } from "@/utils/supabase/server";
+import { fetchAllRows } from "@/lib/fetch-all";
 import { summarizeLoans } from "@/lib/loan-summary";
+import {
+  dbErrorMessage,
+  isUuid,
+  MAX_NAME,
+  oneOf,
+  validateAmount,
+  validateDate,
+  validateOptionalText,
+  validateRequiredText,
+} from "@/lib/validation";
 import type {
-  Account,
   ActionResult,
   CreateLoanInput,
   CreateRepaymentInput,
@@ -16,6 +21,9 @@ import type {
   LoanSummary,
   PersonalLoan,
 } from "@/lib/types";
+
+const LOAN_SELECT =
+  "*, account:accounts(id, name, color, type, nature), repayments:loan_repayments(*, account:accounts(id, name, color, type, nature))";
 
 function enrichLoan(loan: Record<string, unknown>): PersonalLoan {
   const repayments = (loan.repayments ?? []) as LoanRepayment[];
@@ -36,55 +44,22 @@ function enrichLoan(loan: Record<string, unknown>): PersonalLoan {
   };
 }
 
-async function fetchAccount(
-  supabase: Awaited<ReturnType<typeof createClient>>,
-  accountId: string
-): Promise<Account | { error: string }> {
-  const { data, error } = await supabase
-    .from("accounts")
-    .select("*")
-    .eq("id", accountId)
-    .single();
-
-  if (error || !data) return { error: error?.message ?? "Account not found" };
-  return data as Account;
-}
-
-async function applyAccountDelta(
-  supabase: Awaited<ReturnType<typeof createClient>>,
-  account: Account,
-  delta: number
-): Promise<{ ok: true } | { ok: false; error: string }> {
-  const validation = validateBalanceDelta(account, delta);
-  if (!validation.ok) return validation;
-
-  const { error } = await supabase.rpc("adjust_account_balance", {
-    p_account_id: account.id,
-    p_delta: delta,
-  });
-
-  if (error) return { ok: false, error: error.message };
-  return { ok: true };
-}
-
 export async function getLoans(): Promise<ActionResult<PersonalLoan[]>> {
-  const supabase = await createClient();
-  const user = await getAuthClaims(supabase);
-  if (!user) return { success: false, error: "Not authenticated" };
+  const ctx = await getActionContext();
+  if ("error" in ctx) return { success: false, error: ctx.error };
 
-  const { data: loans, error } = await supabase
-    .from("personal_loans")
-    .select(
-      "*, account:accounts(*), repayments:loan_repayments(*, account:accounts(*))"
-    )
-    .eq("user_id", user.id)
-    .order("date", { ascending: false });
+  const { data, error } = await fetchAllRows<Record<string, unknown>>(
+    (from, to) =>
+      ctx.supabase
+        .from("personal_loans")
+        .select(LOAN_SELECT)
+        .order("date", { ascending: false })
+        .order("id")
+        .range(from, to)
+  );
 
-  if (error) return { success: false, error: error.message };
-
-  const enriched = (loans ?? []).map((loan) => enrichLoan(loan));
-
-  return { success: true, data: enriched };
+  if (error) return { success: false, error: dbErrorMessage(error) };
+  return { success: true, data: data.map((loan) => enrichLoan(loan)) };
 }
 
 export async function getLoanSummary(): Promise<ActionResult<LoanSummary>> {
@@ -97,222 +72,100 @@ export async function getLoanSummary(): Promise<ActionResult<LoanSummary>> {
 export async function createLoan(
   data: CreateLoanInput
 ): Promise<ActionResult<PersonalLoan>> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return { success: false, error: "Not authenticated" };
+  const ctx = await getActionContext();
+  if ("error" in ctx) return { success: false, error: ctx.error };
 
-  const account = await fetchAccount(supabase, data.account_id);
-  if ("error" in account) return { success: false, error: account.error };
-
-  const delta = loanBalanceDelta(
-    account,
-    data.direction,
-    data.amount,
-    "create"
+  if (!isUuid(data?.account_id)) {
+    return { success: false, error: "Choose an account" };
+  }
+  if (!oneOf(data.direction, ["lent", "borrowed"] as const)) {
+    return { success: false, error: "Invalid loan direction" };
+  }
+  const person = validateRequiredText(
+    data.person_name,
+    "Person name",
+    MAX_NAME
   );
-  const validation = validateBalanceDelta(account, delta);
-  if (!validation.ok) return { success: false, error: validation.error };
+  if (!person.ok) return { success: false, error: person.error };
+  const amount = validateAmount(data.amount);
+  if (!amount.ok) return { success: false, error: amount.error };
+  const date = validateDate(data.date);
+  if (!date.ok) return { success: false, error: date.error };
+  const description = validateOptionalText(data.description);
+  if (!description.ok) return { success: false, error: description.error };
 
-  const { data: loan, error } = await supabase
-    .from("personal_loans")
-    .insert({
-      user_id: user.id,
-      account_id: data.account_id,
-      person_name: data.person_name.trim(),
-      direction: data.direction,
-      amount: data.amount,
-      date: data.date,
-      description: data.description,
-    })
-    .select("*, account:accounts(*)")
-    .single();
+  // Insert + balance change happen in one database transaction.
+  const { data: loan, error } = await ctx.supabase.rpc("create_loan", {
+    p_account_id: data.account_id,
+    p_person_name: person.value,
+    p_direction: data.direction,
+    p_amount: amount.value,
+    p_date: date.value,
+    p_description: description.value,
+  });
 
-  if (error) return { success: false, error: error.message };
-
-  const applied = await applyAccountDelta(supabase, account, delta);
-  if (!applied.ok) return { success: false, error: applied.error };
+  if (error) return { success: false, error: dbErrorMessage(error) };
 
   return {
     success: true,
-    data: enrichLoan({
-      ...loan,
-      repayments: [],
-    }),
+    data: enrichLoan({ ...(loan as Record<string, unknown>), repayments: [] }),
   };
 }
 
 export async function createRepayment(
   data: CreateRepaymentInput
 ): Promise<ActionResult<LoanRepayment>> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return { success: false, error: "Not authenticated" };
+  const ctx = await getActionContext();
+  if ("error" in ctx) return { success: false, error: ctx.error };
 
-  const { data: loan, error: loanErr } = await supabase
-    .from("personal_loans")
-    .select("*, repayments:loan_repayments(amount)")
-    .eq("id", data.loan_id)
-    .single();
-
-  if (loanErr || !loan) return { success: false, error: "Loan not found" };
-
-  if (loan.is_written_off) {
-    return {
-      success: false,
-      error: "Cannot add repayment to a written-off loan",
-    };
+  if (!isUuid(data?.loan_id))
+    return { success: false, error: "Loan not found" };
+  if (!isUuid(data.account_id)) {
+    return { success: false, error: "Choose an account" };
   }
+  const amount = validateAmount(data.amount);
+  if (!amount.ok) return { success: false, error: amount.error };
+  const date = validateDate(data.date);
+  if (!date.ok) return { success: false, error: date.error };
+  const description = validateOptionalText(data.description);
+  if (!description.ok) return { success: false, error: description.error };
 
-  const repaid = (loan.repayments ?? []).reduce(
-    (sum: number, r: { amount: number }) => sum + Number(r.amount),
-    0
+  const { data: repayment, error } = await ctx.supabase.rpc(
+    "create_repayment",
+    {
+      p_loan_id: data.loan_id,
+      p_account_id: data.account_id,
+      p_amount: amount.value,
+      p_date: date.value,
+      p_description: description.value,
+    }
   );
-  const outstanding = Number(loan.amount) - repaid;
 
-  if (data.amount > outstanding) {
-    return {
-      success: false,
-      error: `Repayment exceeds outstanding balance of ${outstanding.toFixed(2)}`,
-    };
-  }
+  if (error) return { success: false, error: dbErrorMessage(error) };
 
-  const account = await fetchAccount(supabase, data.account_id);
-  if ("error" in account) return { success: false, error: account.error };
-
-  const direction = loan.direction as "lent" | "borrowed";
-  const delta = repaymentBalanceDelta(
-    account,
-    direction,
-    data.amount,
-    "create"
-  );
-  const validation = validateBalanceDelta(account, delta);
-  if (!validation.ok) return { success: false, error: validation.error };
-
-  const { data: repayment, error } = await supabase
-    .from("loan_repayments")
-    .insert({
-      user_id: user.id,
-      loan_id: data.loan_id,
-      account_id: data.account_id,
-      amount: data.amount,
-      date: data.date,
-      description: data.description,
-    })
-    .select("*, account:accounts(*)")
-    .single();
-
-  if (error) return { success: false, error: error.message };
-
-  const applied = await applyAccountDelta(supabase, account, delta);
-  if (!applied.ok) return { success: false, error: applied.error };
-
-  return {
-    success: true,
-    data: { ...(repayment as LoanRepayment), amount: Number(repayment.amount) },
-  };
+  const row = repayment as LoanRepayment;
+  return { success: true, data: { ...row, amount: Number(row.amount) } };
 }
 
 export async function deleteLoan(id: string): Promise<ActionResult> {
-  const supabase = await createClient();
+  if (!isUuid(id)) return { success: false, error: "Loan not found" };
+  const ctx = await getActionContext();
+  if ("error" in ctx) return { success: false, error: ctx.error };
 
-  const { data: loan, error: loanErr } = await supabase
-    .from("personal_loans")
-    .select("*, account:accounts(*)")
-    .eq("id", id)
-    .single();
-
-  if (loanErr || !loan) return { success: false, error: "Loan not found" };
-
-  if (loan.is_written_off) {
-    return {
-      success: false,
-      error:
-        "Restore this loan before deleting. Written-off loans are kept for your records and don't affect balance.",
-    };
-  }
-
-  const { data: repayments, error: repayErr } = await supabase
-    .from("loan_repayments")
-    .select("*, account:accounts(*)")
-    .eq("loan_id", id);
-
-  if (repayErr) return { success: false, error: repayErr.message };
-
-  const direction = loan.direction as "lent" | "borrowed";
-  const loanAccount = loan.account as Account | null;
-  if (!loanAccount) return { success: false, error: "Loan account not found" };
-
-  for (const repayment of repayments ?? []) {
-    const repaymentAccount = repayment.account as Account | null;
-    if (!repaymentAccount) {
-      return { success: false, error: "Repayment account not found" };
-    }
-
-    const applied = await applyAccountDelta(
-      supabase,
-      repaymentAccount,
-      repaymentBalanceDelta(
-        repaymentAccount,
-        direction,
-        Number(repayment.amount),
-        "reverse"
-      )
-    );
-    if (!applied.ok) return { success: false, error: applied.error };
-  }
-
-  const loanReversed = await applyAccountDelta(
-    supabase,
-    loanAccount,
-    loanBalanceDelta(loanAccount, direction, Number(loan.amount), "reverse")
-  );
-  if (!loanReversed.ok) return { success: false, error: loanReversed.error };
-
-  const { error } = await supabase.from("personal_loans").delete().eq("id", id);
-  if (error) return { success: false, error: error.message };
+  // Reverses every repayment and the loan itself, then deletes — atomically.
+  const { error } = await ctx.supabase.rpc("delete_loan", { p_id: id });
+  if (error) return { success: false, error: dbErrorMessage(error) };
 
   return { success: true, data: undefined };
 }
 
 export async function deleteRepayment(id: string): Promise<ActionResult> {
-  const supabase = await createClient();
+  if (!isUuid(id)) return { success: false, error: "Repayment not found" };
+  const ctx = await getActionContext();
+  if ("error" in ctx) return { success: false, error: ctx.error };
 
-  const { data: repayment, error: fetchErr } = await supabase
-    .from("loan_repayments")
-    .select("*, account:accounts(*), loan:personal_loans(direction)")
-    .eq("id", id)
-    .single();
-
-  if (fetchErr || !repayment)
-    return { success: false, error: "Repayment not found" };
-
-  const direction = (repayment.loan as { direction: "lent" | "borrowed" })
-    .direction;
-  const account = repayment.account as Account | null;
-  if (!account) return { success: false, error: "Repayment account not found" };
-
-  const applied = await applyAccountDelta(
-    supabase,
-    account,
-    repaymentBalanceDelta(
-      account,
-      direction,
-      Number(repayment.amount),
-      "reverse"
-    )
-  );
-  if (!applied.ok) return { success: false, error: applied.error };
-
-  const { error } = await supabase
-    .from("loan_repayments")
-    .delete()
-    .eq("id", id);
-  if (error) return { success: false, error: error.message };
+  const { error } = await ctx.supabase.rpc("delete_repayment", { p_id: id });
+  if (error) return { success: false, error: dbErrorMessage(error) };
 
   return { success: true, data: undefined };
 }
@@ -320,11 +173,10 @@ export async function deleteRepayment(id: string): Promise<ActionResult> {
 export async function writeOffLoan(
   id: string
 ): Promise<ActionResult<PersonalLoan>> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return { success: false, error: "Not authenticated" };
+  if (!isUuid(id)) return { success: false, error: "Loan not found" };
+  const ctx = await getActionContext();
+  if ("error" in ctx) return { success: false, error: ctx.error };
+  const { supabase } = ctx;
 
   const { data: loan, error: loanErr } = await supabase
     .from("personal_loans")
@@ -357,12 +209,10 @@ export async function writeOffLoan(
       written_off_amount: outstanding,
     })
     .eq("id", id)
-    .select(
-      "*, account:accounts(*), repayments:loan_repayments(*, account:accounts(*))"
-    )
+    .select(LOAN_SELECT)
     .single();
 
-  if (error) return { success: false, error: error.message };
+  if (error) return { success: false, error: dbErrorMessage(error) };
 
   return { success: true, data: enrichLoan(updated) };
 }
@@ -370,11 +220,10 @@ export async function writeOffLoan(
 export async function undoWriteOffLoan(
   id: string
 ): Promise<ActionResult<PersonalLoan>> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return { success: false, error: "Not authenticated" };
+  if (!isUuid(id)) return { success: false, error: "Loan not found" };
+  const ctx = await getActionContext();
+  if ("error" in ctx) return { success: false, error: ctx.error };
+  const { supabase } = ctx;
 
   const { data: loan, error: loanErr } = await supabase
     .from("personal_loans")
@@ -395,12 +244,10 @@ export async function undoWriteOffLoan(
       written_off_amount: null,
     })
     .eq("id", id)
-    .select(
-      "*, account:accounts(*), repayments:loan_repayments(*, account:accounts(*))"
-    )
+    .select(LOAN_SELECT)
     .single();
 
-  if (error) return { success: false, error: error.message };
+  if (error) return { success: false, error: dbErrorMessage(error) };
 
   return { success: true, data: enrichLoan(updated) };
 }

@@ -73,17 +73,22 @@ export interface CreateTransactionInput {
   transfer_to_account_id: string | null;
 }
 
-export interface UpdateTransactionInput {
-  category_id: string | null;
-  description: string | null;
-  date: string;
-}
+/** Every field can be edited; balances are re-applied atomically. */
+export type UpdateTransactionInput = CreateTransactionInput;
 
 export interface CreateAccountInput {
   name: string;
   type: AccountType;
   balance: number;
   color: string | null;
+}
+
+export interface UpdateAccountInput {
+  name: string;
+  type: Exclude<AccountType, "credit_card">;
+  color: string | null;
+  /** Current balance correction; omitted = unchanged. */
+  balance?: number;
 }
 
 export interface CreateCreditCardInput {
@@ -99,6 +104,8 @@ export interface CreateCreditCardInput {
 export interface UpdateCreditCardInput {
   name?: string;
   color?: string | null;
+  /** Current outstanding correction; omitted = unchanged. */
+  balance?: number;
   credit_limit?: number | null;
   payment_due_day?: number | null;
   statement_day?: number | null;
@@ -178,11 +185,14 @@ export interface ExpenseBudget {
   name: string;
   start_date: string;
   end_date: string;
+  /** null = overall budget across all expense categories */
+  category_id: string | null;
   created_at: string;
   updated_at: string;
 }
 
 export interface BudgetWithStatus extends ExpenseBudget {
+  category: Pick<Category, "id" | "name" | "color"> | null;
   spent: number;
   remaining: number;
   utilizationPercent: number;
@@ -193,6 +203,7 @@ export interface BudgetWithStatus extends ExpenseBudget {
 export interface CreateBudgetInput {
   period_type: BudgetPeriodType;
   amount: number;
+  category_id?: string | null;
   name?: string;
   start_date?: string;
   end_date?: string;
@@ -202,6 +213,7 @@ export interface CreateBudgetInput {
 
 export interface UpdateBudgetInput {
   amount?: number;
+  category_id?: string | null;
   name?: string;
   start_date?: string;
   end_date?: string;

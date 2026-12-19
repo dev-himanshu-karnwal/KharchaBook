@@ -43,3 +43,19 @@ export async function getAuthClaims(
     email: typeof data.claims.email === "string" ? data.claims.email : null,
   };
 }
+
+export type ServerSupabase = Awaited<ReturnType<typeof createClient>>;
+
+/**
+ * Supabase client plus the signed-in user's id for server actions. Uses
+ * `getClaims` (verified JWT, no Auth round-trip) — RLS and the database
+ * functions enforce ownership on every write anyway.
+ */
+export async function getActionContext(): Promise<
+  { supabase: ServerSupabase; userId: string } | { error: string }
+> {
+  const supabase = await createClient();
+  const user = await getAuthClaims(supabase);
+  if (!user) return { error: "Not authenticated" };
+  return { supabase, userId: user.id };
+}

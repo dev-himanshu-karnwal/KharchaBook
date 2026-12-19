@@ -21,6 +21,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { getBudgetProgressColor } from "@/lib/expense-budget";
 import { cn, formatCurrency, formatDate } from "@/lib/utils";
 import type {
+  Category,
   BudgetLifecycle,
   BudgetWithStatus,
   CreateBudgetInput,
@@ -56,6 +57,16 @@ function BudgetCard({
                 {budget.period_type}
               </Badge>
             </div>
+            <p className="text-muted-foreground mt-1 flex items-center gap-1.5 text-xs">
+              <span
+                className="h-2 w-2 rounded-full"
+                style={{
+                  backgroundColor: budget.category?.color ?? "var(--primary)",
+                }}
+                aria-hidden
+              />
+              {budget.category?.name ?? "All expenses"}
+            </p>
             <p className="text-muted-foreground mt-0.5 text-xs">
               {formatDate(budget.start_date)} – {formatDate(budget.end_date)}
             </p>
@@ -135,8 +146,10 @@ function BudgetCard({
 
 export function BudgetsClient({
   initialBudgets,
+  categories,
 }: {
   initialBudgets: BudgetWithStatus[];
+  categories: Category[];
 }) {
   const router = useRouter();
   const [budgets, setBudgets] = useState(initialBudgets);
@@ -236,6 +249,7 @@ export function BudgetsClient({
                 <DialogTitle>Create budget</DialogTitle>
               </DialogHeader>
               <BudgetForm
+                categories={categories}
                 onSubmit={handleCreate}
                 onCancel={() => setCreateOpen(false)}
                 loading={loading}
@@ -305,7 +319,9 @@ export function BudgetsClient({
           </DialogHeader>
           {editBudget && (
             <BudgetForm
+              key={editBudget.id}
               budget={editBudget}
+              categories={categories}
               onSubmit={handleUpdate}
               onCancel={() => setEditBudget(null)}
               loading={loading}

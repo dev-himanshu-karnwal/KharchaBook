@@ -7,26 +7,35 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ACCOUNT_COLORS } from "@/lib/constants";
 import { cn } from "@/lib/utils";
-import type { CreateCreditCardInput } from "@/lib/types";
+import type { Account, CreateCreditCardInput } from "@/lib/types";
 
 interface CreditCardFormProps {
+  /** Edit this card instead of adding one. */
+  card?: Account;
   onSubmit: (data: CreateCreditCardInput) => Promise<void>;
   onCancel: () => void;
   loading?: boolean;
 }
 
+const str = (v: number | string | null | undefined) =>
+  v === null || v === undefined ? "" : String(Number(v));
+
 export function CreditCardForm({
+  card,
   onSubmit,
   onCancel,
   loading,
 }: CreditCardFormProps) {
-  const [name, setName] = useState("");
-  const [outstanding, setOutstanding] = useState("");
-  const [creditLimit, setCreditLimit] = useState("");
-  const [paymentDueDay, setPaymentDueDay] = useState("");
-  const [statementDay, setStatementDay] = useState("");
-  const [cardLast4, setCardLast4] = useState("");
-  const [color, setColor] = useState(ACCOUNT_COLORS[0]);
+  const isEdit = !!card;
+  const [name, setName] = useState(card?.name ?? "");
+  const [outstanding, setOutstanding] = useState(str(card?.balance));
+  const [creditLimit, setCreditLimit] = useState(str(card?.credit_limit));
+  const [paymentDueDay, setPaymentDueDay] = useState(
+    str(card?.payment_due_day)
+  );
+  const [statementDay, setStatementDay] = useState(str(card?.statement_day));
+  const [cardLast4, setCardLast4] = useState(card?.card_last4 ?? "");
+  const [color, setColor] = useState(card?.color ?? ACCOUNT_COLORS[0]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -71,7 +80,7 @@ export function CreditCardForm({
           />
         </div>
         <div className="space-y-2">
-          <Label htmlFor="outstanding">Current Outstanding</Label>
+          <Label htmlFor="outstanding">Current outstanding</Label>
           <Input
             id="outstanding"
             type="number"
@@ -87,20 +96,7 @@ export function CreditCardForm({
 
       <div className="grid gap-4 sm:grid-cols-3">
         <div className="space-y-2">
-          <Label htmlFor="paymentDueDay">Payment Due Day</Label>
-          <Input
-            id="paymentDueDay"
-            type="number"
-            inputMode="numeric"
-            min="1"
-            max="31"
-            placeholder="1-31"
-            value={paymentDueDay}
-            onChange={(e) => setPaymentDueDay(e.target.value)}
-          />
-        </div>
-        <div className="space-y-2">
-          <Label htmlFor="statementDay">Statement Day</Label>
+          <Label htmlFor="statementDay">Bill generation day</Label>
           <Input
             id="statementDay"
             type="number"
@@ -113,7 +109,20 @@ export function CreditCardForm({
           />
         </div>
         <div className="space-y-2">
-          <Label htmlFor="cardLast4">Last 4 Digits</Label>
+          <Label htmlFor="paymentDueDay">Payment due day</Label>
+          <Input
+            id="paymentDueDay"
+            type="number"
+            inputMode="numeric"
+            min="1"
+            max="31"
+            placeholder="1-31"
+            value={paymentDueDay}
+            onChange={(e) => setPaymentDueDay(e.target.value)}
+          />
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="cardLast4">Last 4 digits</Label>
           <Input
             id="cardLast4"
             inputMode="numeric"
@@ -127,6 +136,14 @@ export function CreditCardForm({
         </div>
       </div>
 
+      <p className="text-muted-foreground -mt-2 text-xs">
+        {statementDay
+          ? `A bill is generated on day ${statementDay} each month for spends up to the day before. Spends on day ${statementDay} or later go on the next bill.`
+          : "Set the bill generation day to see bills, unbilled spends and due dates."}
+        {isEdit &&
+          " Changing outstanding sets it directly; it isn’t recorded as a transaction."}
+      </p>
+
       <div className="space-y-2">
         <Label>Color</Label>
         <div className="flex flex-wrap gap-2">
@@ -135,6 +152,8 @@ export function CreditCardForm({
               key={c}
               type="button"
               onClick={() => setColor(c)}
+              aria-label={`Color ${c}`}
+              aria-pressed={color === c}
               className={cn(
                 "h-6 w-6 rounded-full transition-all",
                 color === c ? "ring-offset-background ring-2 ring-offset-2" : ""
@@ -160,7 +179,7 @@ export function CreditCardForm({
           disabled={loading || !name.trim()}
         >
           {loading && <Loader2 className="animate-spin" aria-hidden />}
-          {loading ? "Saving…" : "Add Credit Card"}
+          {loading ? "Saving…" : isEdit ? "Save changes" : "Add credit card"}
         </Button>
       </div>
     </form>

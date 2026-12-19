@@ -15,7 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { deleteTransaction, updateTransaction } from "@/actions/transactions";
 import { deleteLoan, deleteRepayment } from "@/actions/loans";
-import { TransactionEditForm } from "./transaction-edit-form";
+import { TransactionForm } from "./transaction-form";
 import { ActivityRow } from "@/components/shared/activity-row";
 import { toast } from "sonner";
 import { runAction } from "@/lib/run-action";
@@ -106,7 +106,12 @@ export function TransactionList({
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { setOpen: setAddOpen } = useTransactionDialog();
+  const {
+    setOpen: setAddOpen,
+    data: dialogData,
+    prefetch,
+    invalidate,
+  } = useTransactionDialog();
   const meta = PAGE_META["/transactions"];
   const [filters, setFilters] = useState<ActivityFilters>(() =>
     filtersFromSearchParams(searchParams)
@@ -206,6 +211,12 @@ export function TransactionList({
     setSelectedIds(new Set());
   }
 
+  function startEditing(txn: Transaction) {
+    // Budgets power the over-budget hint in the form.
+    prefetch();
+    setEditingTxn(txn);
+  }
+
   async function handleUpdate(data: UpdateTransactionInput) {
     if (!editingTxn) return;
     setLoading(true);
@@ -217,6 +228,7 @@ export function TransactionList({
     if (result.success) {
       toast.success("Transaction updated");
       setEditingTxn(null);
+      invalidate();
       router.refresh();
     } else {
       toast.error(result.error);
@@ -253,6 +265,7 @@ export function TransactionList({
     if (result.success) {
       toast.success("Deleted");
       setDeletingItem(null);
+      invalidate();
       router.refresh();
     } else {
       toast.error(result.error);
@@ -284,14 +297,16 @@ export function TransactionList({
           <DialogHeader>
             <DialogTitle>Edit transaction</DialogTitle>
             <DialogDescription>
-              You can change category, description, and date. Amount and
-              accounts stay fixed — delete and re-add to correct those.
+              Change anything — account balances are updated to match.
             </DialogDescription>
           </DialogHeader>
           {editingTxn && (
-            <TransactionEditForm
-              transaction={editingTxn}
+            <TransactionForm
+              key={editingTxn.id}
+              initial={editingTxn}
+              accounts={accounts}
               categories={categories}
+              budgets={dialogData.budgets}
               onSubmit={handleUpdate}
               onCancel={() => setEditingTxn(null)}
               loading={loading}
@@ -372,7 +387,7 @@ export function TransactionList({
                   key={item.id}
                   item={item}
                   signedAmount={getSignedAmount(item, loans)}
-                  onEdit={setEditingTxn}
+                  onEdit={startEditing}
                   onDelete={setDeletingItem}
                   selectable
                   selected={effectiveSelectedIds.has(item.id)}
@@ -392,7 +407,7 @@ export function TransactionList({
               key={item.id}
               item={item}
               signedAmount={getSignedAmount(item, loans)}
-              onEdit={setEditingTxn}
+              onEdit={startEditing}
               onDelete={setDeletingItem}
               selectable
               selected={selectedIds.has(item.id)}

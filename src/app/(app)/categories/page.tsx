@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import {
   getCategories,
   getCategoryStats,
@@ -12,6 +13,8 @@ import { getMonthRange } from "@/lib/utils";
 import type { Category } from "@/lib/types";
 import { Suspense } from "react";
 import { CategoriesSkeleton } from "@/components/v2/page-skeletons";
+
+export const metadata: Metadata = { title: "Categories" };
 
 async function CategoriesContent({
   searchParams,
