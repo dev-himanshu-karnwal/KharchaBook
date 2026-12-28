@@ -124,11 +124,7 @@ export function SettingsClient({
 
   return (
     <div className="mx-auto max-w-2xl space-y-6">
-      <PageHeader
-        title={meta.title}
-        subtitle={meta.subtitle}
-        className="mb-0"
-      />
+      <PageHeader title={meta.title} subtitle={meta.subtitle} />
 
       <Panel title="Profile">
         <dl className="grid gap-3 text-sm sm:grid-cols-2">

@@ -13,6 +13,7 @@ import {
 import { Sidebar } from "./sidebar";
 import { useTransactionDialog } from "@/components/providers/transaction-dialog-provider";
 import { PAGE_META } from "@/lib/nav";
+import { cn } from "@/lib/utils";
 
 export function Header({ userEmail }: { userEmail?: string | null }) {
   const pathname = usePathname();
@@ -47,7 +48,13 @@ export function Header({ userEmail }: { userEmail?: string | null }) {
   }, [canAdd, dialogOpen, setOpen]);
 
   return (
-    <header className="border-border/70 bg-background sticky top-0 z-20 flex h-14 shrink-0 items-center gap-3 border-b px-4 lg:px-6">
+    <header
+      className={cn(
+        "border-border/70 bg-background sticky top-0 z-20 flex h-14 shrink-0 items-center gap-3 border-b px-4 lg:px-6",
+        // On desktop the bar only holds this button; don't show it empty.
+        !canAdd && "lg:hidden"
+      )}
+    >
       <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
         <SheetTrigger
           render={<Button variant="ghost" size="icon" className="lg:hidden" />}

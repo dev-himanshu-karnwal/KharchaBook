@@ -271,9 +271,8 @@ export function LoansSkeleton() {
   return (
     <LoadingRegion label="Loading loans…">
       <PageHeaderSkeleton />
-      <StatTilesSkeleton count={2} />
-      <TabsSkeleton />
-      <ListCardsSkeleton count={3} />
+      <StatTilesSkeleton count={3} />
+      <ActivityRowsSkeleton rows={4} />
     </LoadingRegion>
   );
 }

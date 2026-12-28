@@ -237,7 +237,6 @@ export function BudgetsClient({
       <PageHeader
         title={PAGE_META["/budgets"].title}
         subtitle={PAGE_META["/budgets"].subtitle}
-        className="mb-0"
         actions={
           <Dialog open={createOpen} onOpenChange={setCreateOpen}>
             <DialogTrigger render={<Button size="sm" />}>
