@@ -75,7 +75,6 @@ export default async function TrendsPage({
     <PageHeader
       title={meta.title}
       subtitle={meta.subtitle}
-      className="mb-0"
       actions={
         <nav
           aria-label="Time range"

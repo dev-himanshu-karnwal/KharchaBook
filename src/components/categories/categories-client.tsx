@@ -373,7 +373,6 @@ export function CategoriesClient({
       <PageHeader
         title={PAGE_META["/categories"].title}
         subtitle={PAGE_META["/categories"].subtitle}
-        className="mb-0"
       />
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

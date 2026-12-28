@@ -110,7 +110,6 @@ export function AccountsClient({ accounts }: { accounts: Account[] }) {
       <PageHeader
         title={meta.title}
         subtitle={meta.subtitle}
-        className="mb-0"
         actions={
           <Dialog open={open} onOpenChange={setOpen}>
             <DialogTrigger render={<Button size="sm" />}>

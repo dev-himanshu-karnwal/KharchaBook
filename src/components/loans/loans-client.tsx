@@ -1,11 +1,19 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Plus, Trash2, ChevronDown, ChevronUp, HandCoins } from "lucide-react";
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  Ban,
+  ChevronDown,
+  HandCoins,
+  MoreHorizontal,
+  Plus,
+  RotateCcw,
+  Trash2,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
@@ -15,6 +23,12 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { LoanForm } from "./loan-form";
 import { RepaymentForm } from "./repayment-form";
 import {
@@ -31,11 +45,16 @@ import type { Account, LoanSummary, PersonalLoan } from "@/lib/types";
 import { toast } from "sonner";
 import { runAction } from "@/lib/run-action";
 import { PageHeader } from "@/components/v2/page-header";
-import { MoneyAmount } from "@/components/v2/money-amount";
+import { MoneyAmount, type MoneyTone } from "@/components/v2/money-amount";
 import { PAGE_META } from "@/lib/nav";
 
 type DeleteTarget =
-  | { type: "loan"; id: string; name: string }
+  | {
+      type: "loan";
+      id: string;
+      name: string;
+      direction: PersonalLoan["direction"];
+    }
   | { type: "repayment"; id: string };
 
 type WriteOffTarget = {
@@ -45,7 +64,41 @@ type WriteOffTarget = {
   outstanding: number;
 };
 
-function LoanCard({
+type LoanStatus = "active" | "written_off" | "settled";
+
+function loanStatus(loan: PersonalLoan): LoanStatus {
+  if (loan.is_written_off) return "written_off";
+  return (loan.outstanding_amount ?? 0) > 0 ? "active" : "settled";
+}
+
+function SummaryTile({
+  label,
+  amount,
+  tone,
+  note,
+  className,
+}: {
+  label: string;
+  amount: number;
+  tone: MoneyTone;
+  note: string;
+  className?: string;
+}) {
+  return (
+    <div className={cn("surface-panel p-4", className)}>
+      <p className="text-muted-foreground text-sm">{label}</p>
+      <MoneyAmount
+        amount={amount}
+        size="lg"
+        tone={amount > 0 ? tone : "muted"}
+        className="mt-1 block text-lg sm:text-2xl"
+      />
+      <p className="text-muted-foreground mt-1 text-xs">{note}</p>
+    </div>
+  );
+}
+
+function LoanRow({
   loan,
   accounts,
   onRefresh,
@@ -57,7 +110,7 @@ function LoanCard({
   loan: PersonalLoan;
   accounts: Account[];
   onRefresh: () => void;
-  onDeleteLoan: (id: string, name: string) => void;
+  onDeleteLoan: (loan: PersonalLoan) => void;
   onDeleteRepayment: (id: string) => void;
   onWriteOff: (loan: PersonalLoan) => void;
   onUndoWriteOff: (id: string) => void;
@@ -65,11 +118,36 @@ function LoanCard({
   const [expanded, setExpanded] = useState(false);
   const [repayOpen, setRepayOpen] = useState(false);
   const [loading, setLoading] = useState(false);
+  const repaymentsId = useId();
 
+  const status = loanStatus(loan);
+  const lent = loan.direction === "lent";
+  const amount = Number(loan.amount);
   const outstanding = loan.outstanding_amount ?? 0;
-  const isSettled = outstanding <= 0 && !loan.is_written_off;
-  const isWrittenOff = loan.is_written_off;
-  const repayments = loan.repayments ?? [];
+  const repaid = loan.repaid_amount ?? 0;
+  const repaidPercent =
+    amount > 0 ? Math.min(100, Math.max(0, (repaid / amount) * 100)) : 0;
+  const repayments = [...(loan.repayments ?? [])].sort((a, b) =>
+    b.date.localeCompare(a.date)
+  );
+  const DirectionIcon = lent ? ArrowUpRight : ArrowDownLeft;
+
+  const headline =
+    status === "active"
+      ? outstanding
+      : status === "written_off"
+        ? (loan.written_off_amount ?? 0)
+        : amount;
+  const caption =
+    status === "active"
+      ? repaid > 0
+        ? `left of ${formatCurrency(amount)}`
+        : lent
+          ? "to get back"
+          : "to pay back"
+      : status === "written_off"
+        ? `written off of ${formatCurrency(amount)}`
+        : "fully repaid";
 
   async function handleRepayment(data: Parameters<typeof createRepayment>[0]) {
     setLoading(true);
@@ -86,153 +164,188 @@ function LoanCard({
   }
 
   return (
-    <Card
-      className={cn(
-        "hover:ring-foreground/20 transition-colors",
-        isSettled && "opacity-60"
-      )}
-    >
-      <CardContent className="p-4">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <p className="font-medium">{loan.person_name}</p>
-              <Badge
-                variant={loan.direction === "lent" ? "default" : "secondary"}
-              >
-                {loan.direction === "lent" ? "Lent" : "Borrowed"}
-              </Badge>
-              {isSettled && <Badge variant="outline">Settled</Badge>}
-              {isWrittenOff && (
-                <Badge variant="destructive">
-                  {loanWriteOffLabel(loan.direction)}
-                </Badge>
-              )}
-            </div>
-            <p className="text-muted-foreground mt-1 text-xs">
-              {formatDate(loan.date)} · {loan.account?.name}
-              {loan.description && <> · {loan.description}</>}
-              {isWrittenOff && loan.written_off_amount != null && (
-                <> · {formatCurrency(loan.written_off_amount)} written off</>
-              )}
-            </p>
-          </div>
-          <div className="text-right">
-            <p className="text-sm font-semibold tabular-nums">
-              {formatCurrency(loan.amount)}
-            </p>
-            {!isSettled && !isWrittenOff && (
-              <p
-                className={cn(
-                  "text-xs font-medium tabular-nums",
-                  loan.direction === "lent"
-                    ? "text-emerald-400"
-                    : "text-amber-400"
-                )}
-              >
-                {formatCurrency(outstanding)} left
-              </p>
-            )}
-          </div>
-        </div>
+    <li className="px-3 py-3 sm:px-4">
+      <div className="flex items-start gap-3">
+        <span
+          className={cn(
+            "mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full",
+            status !== "active"
+              ? "bg-muted text-muted-foreground"
+              : lent
+                ? "bg-[color-mix(in_oklch,var(--income)_14%,transparent)] text-[var(--income)]"
+                : "bg-[color-mix(in_oklch,var(--warning)_16%,transparent)] text-[var(--warning)]"
+          )}
+          aria-hidden
+        >
+          <DirectionIcon className="h-4 w-4" />
+        </span>
 
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          {!isSettled && !isWrittenOff && (
-            <>
-              <Dialog open={repayOpen} onOpenChange={setRepayOpen}>
-                <DialogTrigger render={<Button size="sm" variant="outline" />}>
-                  Record Repayment
-                </DialogTrigger>
-                <DialogContent className="sm:max-w-md">
-                  <DialogHeader>
-                    <DialogTitle>Record Repayment</DialogTitle>
-                  </DialogHeader>
-                  <RepaymentForm
-                    loan={loan}
-                    accounts={accounts}
-                    onSubmit={handleRepayment}
-                    onCancel={() => setRepayOpen(false)}
-                    loading={loading}
-                  />
-                </DialogContent>
-              </Dialog>
-              <Button
-                size="sm"
-                variant="outline"
-                className="text-destructive border-destructive/30 hover:bg-destructive/10"
-                onClick={() => onWriteOff(loan)}
-              >
-                Mark {loanWriteOffLabel(loan.direction)}
-              </Button>
-            </>
-          )}
-          {isWrittenOff && (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => onUndoWriteOff(loan.id)}
-            >
-              Restore Loan
-            </Button>
-          )}
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-medium break-words">
+            <span className="text-muted-foreground font-normal">
+              {lent ? "Lent to " : "Borrowed from "}
+            </span>
+            {loan.person_name}
+          </p>
+          <p className="text-muted-foreground mt-0.5 text-xs leading-relaxed break-words">
+            {[formatDate(loan.date), loan.account?.name, loan.description]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
           {repayments.length > 0 && (
-            <Button
-              size="sm"
-              variant="ghost"
+            <button
+              type="button"
               onClick={() => setExpanded(!expanded)}
+              aria-expanded={expanded}
+              aria-controls={repaymentsId}
+              className="text-muted-foreground hover:text-foreground mt-1 inline-flex items-center gap-1 rounded text-xs font-medium transition-colors"
             >
               {repayments.length} repayment{repayments.length !== 1 ? "s" : ""}
-              {expanded ? (
-                <ChevronUp className="ml-1 h-3.5 w-3.5" />
-              ) : (
-                <ChevronDown className="ml-1 h-3.5 w-3.5" />
-              )}
-            </Button>
+              <ChevronDown
+                className={cn(
+                  "h-3.5 w-3.5 transition-transform",
+                  expanded && "rotate-180"
+                )}
+                aria-hidden
+              />
+            </button>
           )}
-          <Button
-            size="sm"
-            variant="ghost"
-            className="text-muted-foreground hover:text-destructive ml-auto"
-            onClick={() => onDeleteLoan(loan.id, loan.person_name)}
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </Button>
         </div>
 
-        {expanded && repayments.length > 0 && (
-          <div className="mt-3 space-y-1 border-t pt-3">
-            {repayments
-              .sort(
-                (a, b) =>
-                  new Date(b.date).getTime() - new Date(a.date).getTime()
-              )
-              .map((r) => (
-                <div
-                  key={r.id}
-                  className="hover:bg-muted/30 flex items-center justify-between rounded-md px-2 py-1.5 text-sm transition-colors"
-                >
-                  <div>
-                    <span className="tabular-nums">
-                      {formatCurrency(r.amount)}
-                    </span>
-                    <span className="text-muted-foreground ml-2 text-xs">
-                      {formatDate(r.date)} · {r.account?.name}
-                    </span>
-                  </div>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="text-muted-foreground hover:text-destructive h-7 w-7"
-                    onClick={() => onDeleteRepayment(r.id)}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-              ))}
+        <div className="shrink-0 text-right">
+          <MoneyAmount
+            amount={headline}
+            size="sm"
+            tone={
+              status === "active" ? (lent ? "income" : "warning") : "default"
+            }
+            className="block"
+          />
+          <p className="text-muted-foreground mt-0.5 max-w-28 text-xs sm:max-w-none">
+            {caption}
+          </p>
+        </div>
+
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="text-muted-foreground -mr-1 shrink-0"
+                aria-label={`More actions for ${loan.person_name}`}
+              />
+            }
+          >
+            <MoreHorizontal className="h-4 w-4" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-44">
+            {status === "active" && (
+              <DropdownMenuItem onClick={() => onWriteOff(loan)}>
+                <Ban />
+                Write off
+              </DropdownMenuItem>
+            )}
+            {status === "written_off" && (
+              <DropdownMenuItem onClick={() => onUndoWriteOff(loan.id)}>
+                <RotateCcw />
+                Restore loan
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem
+              variant="destructive"
+              onClick={() => onDeleteLoan(loan)}
+            >
+              <Trash2 />
+              Delete
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+
+      {status === "active" && (
+        <div className="mt-3 flex items-center gap-3 pl-12">
+          <div className="min-w-0 flex-1">
+            <div
+              className="bg-muted h-1.5 overflow-hidden rounded-full"
+              role="progressbar"
+              aria-label="Repaid"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(repaidPercent)}
+            >
+              <div
+                className={cn(
+                  "h-full rounded-full",
+                  lent ? "bg-[var(--income)]" : "bg-[var(--warning)]"
+                )}
+                style={{ width: `${repaidPercent}%` }}
+              />
+            </div>
+            <p className="text-muted-foreground mt-1 text-xs">
+              {repaid > 0
+                ? `${formatCurrency(repaid)} repaid`
+                : "Nothing repaid yet"}
+            </p>
           </div>
-        )}
-      </CardContent>
-    </Card>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setRepayOpen(true)}
+          >
+            Record repayment
+          </Button>
+          <Dialog open={repayOpen} onOpenChange={setRepayOpen}>
+            <DialogContent className="sm:max-w-md">
+              <DialogHeader>
+                <DialogTitle>Record repayment</DialogTitle>
+              </DialogHeader>
+              <RepaymentForm
+                loan={loan}
+                accounts={accounts}
+                onSubmit={handleRepayment}
+                onCancel={() => setRepayOpen(false)}
+                loading={loading}
+              />
+            </DialogContent>
+          </Dialog>
+        </div>
+      )}
+
+      {expanded && repayments.length > 0 && (
+        <ul
+          id={repaymentsId}
+          className="border-border/60 mt-2 ml-12 space-y-0.5 border-l pl-3"
+        >
+          {repayments.map((r) => (
+            <li
+              key={r.id}
+              className="flex items-center justify-between gap-3 text-sm"
+            >
+              <span className="min-w-0">
+                <span className="tabular-money">
+                  {formatCurrency(r.amount)}
+                </span>
+                <span className="text-muted-foreground ml-2 text-xs">
+                  {[formatDate(r.date), r.account?.name]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+              </span>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="text-muted-foreground hover:text-destructive -mr-1 shrink-0"
+                onClick={() => onDeleteRepayment(r.id)}
+                aria-label={`Delete repayment of ${formatCurrency(r.amount)}`}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </li>
   );
 }
 
@@ -255,12 +368,25 @@ export function LoansClient({
   const [deleting, setDeleting] = useState(false);
   const [writingOff, setWritingOff] = useState(false);
 
-  const activeLoans = loans.filter(
-    (l) => !l.is_written_off && (l.outstanding_amount ?? 0) > 0
-  );
-  const writtenOffLoans = loans.filter((l) => l.is_written_off);
-  const settledLoans = loans.filter(
-    (l) => !l.is_written_off && (l.outstanding_amount ?? 0) <= 0
+  const activeLoans = loans.filter((l) => loanStatus(l) === "active");
+  const writtenOffLoans = loans.filter((l) => loanStatus(l) === "written_off");
+  const settledLoans = loans.filter((l) => loanStatus(l) === "settled");
+  const groups = [
+    { title: "Active", loans: activeLoans },
+    { title: "Written off", loans: writtenOffLoans },
+    { title: "Settled", loans: settledLoans },
+  ].filter((group) => group.loans.length > 0);
+
+  const activeNote = (direction: PersonalLoan["direction"]) => {
+    const count = activeLoans.filter((l) => l.direction === direction).length;
+    if (count === 0) return "Nothing pending";
+    return `${count} active loan${count === 1 ? "" : "s"}`;
+  };
+  // Only money you lent and lost; debts you no longer owe aren't a loss.
+  const lostLoans = writtenOffLoans.filter((l) => l.direction === "lent");
+  const lostAmount = lostLoans.reduce(
+    (sum, l) => sum + Number(l.written_off_amount ?? 0),
+    0
   );
 
   async function handleCreate(data: Parameters<typeof createLoan>[0]) {
@@ -326,7 +452,7 @@ export function LoansClient({
 
   const deleteDescription =
     deleteTarget?.type === "loan"
-      ? `The loan to ${deleteTarget.name} and all its repayments will be permanently removed.`
+      ? `The loan ${deleteTarget.direction === "lent" ? "to" : "from"} ${deleteTarget.name} and all its repayments will be permanently removed.`
       : "This repayment will be permanently removed and the loan balance will be updated.";
 
   const writeOffDescription = writeOffTarget
@@ -340,7 +466,6 @@ export function LoansClient({
       <PageHeader
         title={PAGE_META["/loans"].title}
         subtitle={PAGE_META["/loans"].subtitle}
-        className="mb-0"
         actions={
           <Dialog open={open} onOpenChange={setOpen}>
             <DialogTrigger render={<Button size="sm" />}>
@@ -362,31 +487,33 @@ export function LoansClient({
         }
       />
 
-      <div className="grid gap-3 sm:grid-cols-2">
-        <div className="surface-panel p-4">
-          <p className="text-muted-foreground text-sm">Owed to you</p>
-          <MoneyAmount
+      {loans.length > 0 && (
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
+          <SummaryTile
+            label="Owed to you"
             amount={summary.owedToYou}
-            size="lg"
             tone="income"
-            className="mt-1"
+            note={activeNote("lent")}
           />
-        </div>
-        <div className="surface-panel p-4">
-          <p className="text-muted-foreground text-sm">You owe</p>
-          <MoneyAmount
+          <SummaryTile
+            label="You owe"
             amount={summary.youOwe}
-            size="lg"
             tone="warning"
-            className="mt-1"
+            note={activeNote("borrowed")}
+          />
+          <SummaryTile
+            label="Lost to write-offs"
+            amount={lostAmount}
+            tone="expense"
+            note={
+              lostLoans.length === 0
+                ? "No money lost"
+                : `${lostLoans.length} loan${lostLoans.length === 1 ? "" : "s"} not fully repaid`
+            }
+            className="col-span-2 lg:col-span-1"
           />
         </div>
-      </div>
-
-      <p className="text-muted-foreground text-sm">
-        {activeLoans.length} active · {writtenOffLoans.length} written off ·{" "}
-        {settledLoans.length} settled
-      </p>
+      )}
 
       <ConfirmDialog
         open={!!writeOffTarget}
@@ -421,98 +548,46 @@ export function LoansClient({
         />
       )}
 
-      {activeLoans.length > 0 && (
-        <div className="space-y-3">
-          <h2 className="text-muted-foreground px-1 text-xs font-semibold tracking-wider uppercase">
-            Active
+      {groups.map((group) => (
+        <section key={group.title} className="space-y-2">
+          <h2 className="flex items-center gap-2 px-1 text-sm font-semibold">
+            {group.title}
+            <span className="text-muted-foreground font-normal tabular-nums">
+              {group.loans.length}
+            </span>
           </h2>
-          {activeLoans.map((loan) => (
-            <LoanCard
-              key={loan.id}
-              loan={loan}
-              accounts={accounts}
-              onRefresh={() => router.refresh()}
-              onDeleteLoan={(id, name) =>
-                setDeleteTarget({ type: "loan", id, name })
-              }
-              onDeleteRepayment={(id) =>
-                setDeleteTarget({ type: "repayment", id })
-              }
-              onWriteOff={(loan) =>
-                setWriteOffTarget({
-                  id: loan.id,
-                  name: loan.person_name,
-                  direction: loan.direction,
-                  outstanding: loan.outstanding_amount ?? 0,
-                })
-              }
-              onUndoWriteOff={handleUndoWriteOff}
-            />
-          ))}
-        </div>
-      )}
-
-      {writtenOffLoans.length > 0 && (
-        <div className="space-y-3">
-          <h2 className="text-muted-foreground px-1 text-xs font-semibold tracking-wider uppercase">
-            Written Off
-          </h2>
-          {writtenOffLoans.map((loan) => (
-            <LoanCard
-              key={loan.id}
-              loan={loan}
-              accounts={accounts}
-              onRefresh={() => router.refresh()}
-              onDeleteLoan={(id, name) =>
-                setDeleteTarget({ type: "loan", id, name })
-              }
-              onDeleteRepayment={(id) =>
-                setDeleteTarget({ type: "repayment", id })
-              }
-              onWriteOff={(loan) =>
-                setWriteOffTarget({
-                  id: loan.id,
-                  name: loan.person_name,
-                  direction: loan.direction,
-                  outstanding: loan.outstanding_amount ?? 0,
-                })
-              }
-              onUndoWriteOff={handleUndoWriteOff}
-            />
-          ))}
-        </div>
-      )}
-
-      {settledLoans.length > 0 && (
-        <div className="space-y-3">
-          <h2 className="text-muted-foreground px-1 text-xs font-semibold tracking-wider uppercase">
-            Settled
-          </h2>
-          {settledLoans.map((loan) => (
-            <LoanCard
-              key={loan.id}
-              loan={loan}
-              accounts={accounts}
-              onRefresh={() => router.refresh()}
-              onDeleteLoan={(id, name) =>
-                setDeleteTarget({ type: "loan", id, name })
-              }
-              onDeleteRepayment={(id) =>
-                setDeleteTarget({ type: "repayment", id })
-              }
-              onWriteOff={(loan) =>
-                setWriteOffTarget({
-                  id: loan.id,
-                  name: loan.person_name,
-                  direction: loan.direction,
-                  outstanding: loan.outstanding_amount ?? 0,
-                })
-              }
-              onUndoWriteOff={handleUndoWriteOff}
-            />
-          ))}
-        </div>
-      )}
+          <ul className="surface-panel divide-border/60 divide-y">
+            {group.loans.map((loan) => (
+              <LoanRow
+                key={loan.id}
+                loan={loan}
+                accounts={accounts}
+                onRefresh={() => router.refresh()}
+                onDeleteLoan={(l) =>
+                  setDeleteTarget({
+                    type: "loan",
+                    id: l.id,
+                    name: l.person_name,
+                    direction: l.direction,
+                  })
+                }
+                onDeleteRepayment={(id) =>
+                  setDeleteTarget({ type: "repayment", id })
+                }
+                onWriteOff={(l) =>
+                  setWriteOffTarget({
+                    id: l.id,
+                    name: l.person_name,
+                    direction: l.direction,
+                    outstanding: l.outstanding_amount ?? 0,
+                  })
+                }
+                onUndoWriteOff={handleUndoWriteOff}
+              />
+            ))}
+          </ul>
+        </section>
+      ))}
     </div>
   );
 }

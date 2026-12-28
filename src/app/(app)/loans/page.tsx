@@ -15,17 +15,16 @@ export default async function LoansPage() {
     getLoans(),
   ]);
 
+  if (accountsRes.error) throw new Error(accountsRes.error.message);
+  if (!loansRes.success) throw new Error(loansRes.error);
+
   const accounts = (accountsRes.data ?? []) as Account[];
 
   return (
     <LoansClient
-      loans={loansRes.success ? loansRes.data : []}
+      loans={loansRes.data}
       accounts={accounts}
-      summary={
-        loansRes.success
-          ? summarizeLoans(loansRes.data)
-          : { owedToYou: 0, youOwe: 0 }
-      }
+      summary={summarizeLoans(loansRes.data)}
     />
   );
 }
